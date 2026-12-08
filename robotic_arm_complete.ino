@@ -50,7 +50,7 @@ const int SERVO_PINS[SERVO_COUNT] = {
 };
 
 // Serial Communication with Arduino Nano
-#define NANO_BAUD_RATE 9600
+#define NANO_BAUD_RATE 115200
 HardwareSerial nanoSerial(2);  // Using UART2 on ESP-32
 
 // Motor Control Commands
