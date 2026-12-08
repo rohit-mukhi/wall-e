@@ -1,5 +1,5 @@
 /*
- * ESP-32 Robotic Arm & Locomotion Controller - Complete Project
+ * ESP-32 Robotic Arm & Locomotion Controller - WebSocket Version
  * 
  * This code sets up an ESP-32 as a WiFi Access Point and Web Server
  * to control:
@@ -7,12 +7,12 @@
  * - 4 DC motors (locomotion) via Arduino Nano
  * - HC-SR04 ultrasonic sensor (obstacle detection)
  * 
+ * Uses WebSocket for real-time bidirectional communication
  * All HTML, CSS, and JavaScript code is embedded in this file.
- * Communication with Arduino Nano via Serial (TX/RX)
  * 
  * Features:
  * - WiFi Access Point mode
- * - REST API endpoints for servo and motor control
+ * - WebSocket for low-latency control
  * - Real-time obstacle detection display
  * - Autonomous obstacle avoidance
  * - Fully responsive web interface
@@ -21,10 +21,11 @@
  */
 
 #include <WiFi.h>
-#include <WebServer.h>
+#include <ESPAsyncWebServer.h>
 #include <SPIFFS.h>
 #include <ArduinoJson.h>
 #include <ESP32Servo.h>
+#include <AsyncWebSocket.h>
 
 // ============= Configuration =============
 
@@ -41,11 +42,11 @@ const IPAddress AP_SUBNET(255, 255, 255, 0);
 
 // GPIO Pins for servos
 const int SERVO_PINS[SERVO_COUNT] = {
-    13,  // Servo 1 - Base Rotation
-    12,  // Servo 2 - Shoulder
-    14,  // Servo 3 - Elbow
-    27,  // Servo 4 - Wrist Rotation
-    26   // Servo 5 - Gripper
+    32,  // Servo 1 - Base Rotation
+    33,  // Servo 2 - Shoulder
+    25,  // Servo 3 - Elbow
+    26,  // Servo 4 - Wrist Rotation
+    27   // Servo 5 - Gripper
 };
 
 // Serial Communication with Arduino Nano
@@ -58,6 +59,10 @@ HardwareSerial nanoSerial(2);  // Using UART2 on ESP-32
 #define CMD_LEFT 'L'
 #define CMD_RIGHT 'R'
 #define CMD_STOP 'S'
+
+// WebSocket settings
+#define SENSOR_BROADCAST_INTERVAL 100  // milliseconds - broadcast sensor data
+#define MAX_WS_CLIENTS 5
 
 // ============= Web Content =============
 
@@ -606,13 +611,14 @@ const char* HTML_CONTENT = R"(
                 <h2>System Information</h2>
                 <div class="info-box">
                     <p><strong>Device:</strong> ESP-32 + Arduino Nano</p>
+                    <p><strong>Communication:</strong> WebSocket (Low Latency)</p>
                     <p><strong>IP Address:</strong> <span id="ipAddress">Loading...</span></p>
                 </div>
             </section>
         </main>
 
         <footer>
-            <p>&copy; 2024 Robotic Arm & Locomotion Controller | Powered by ESP-32</p>
+            <p>&copy; 2024 Robotic Arm & Locomotion Controller | Powered by ESP-32 with WebSocket</p>
         </footer>
     </div>
 
@@ -620,8 +626,7 @@ const char* HTML_CONTENT = R"(
         // ============= Configuration =============
         const CONFIG = {
             servoCount: 5,
-            updateDelay: 50,
-            sensorUpdateInterval: 500
+            updateDelay: 50
         };
 
         // ============= State Management =============
@@ -630,7 +635,8 @@ const char* HTML_CONTENT = R"(
             motorCommand: 'S',
             distance: 0,
             connected: false,
-            obstacleDetected: false
+            obstacleDetected: false,
+            ws: null
         };
 
         // ============= DOM Elements =============
@@ -641,7 +647,6 @@ const char* HTML_CONTENT = R"(
         const obstacleWarning = document.getElementById('obstacleWarning');
         const ipAddressElement = document.getElementById('ipAddress');
 
-        // Motor buttons
         const motorButtons = {
             forward: document.getElementById('forward'),
             backward: document.getElementById('backward'),
@@ -650,7 +655,6 @@ const char* HTML_CONTENT = R"(
             stop: document.getElementById('stop')
         };
 
-        // Motor status displays
         const motorStatus = {
             motor1: document.getElementById('motor1'),
             motor2: document.getElementById('motor2'),
@@ -665,24 +669,74 @@ const char* HTML_CONTENT = R"(
 
         // ============= Initialization =============
         document.addEventListener('DOMContentLoaded', () => {
+            initializeWebSocket();
             initializeEventListeners();
-            checkConnection();
             getIPAddress();
             updateDisplay();
-            startSensorPolling();
         });
+
+        // ============= WebSocket Management =============
+        function initializeWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = protocol + '//' + window.location.host + '/ws';
+            
+            systemState.ws = new WebSocket(wsUrl);
+
+            systemState.ws.onopen = () => {
+                console.log('WebSocket connected');
+                setStatus('Connected', true);
+            };
+
+            systemState.ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    
+                    if (data.type === 'sensor') {
+                        systemState.distance = data.distance;
+                        distanceDisplay.textContent = `${data.distance} cm`;
+                        
+                        if (data.distance < 20 && data.distance > 0) {
+                            systemState.obstacleDetected = true;
+                            obstacleWarning.classList.add('active');
+                        } else {
+                            systemState.obstacleDetected = false;
+                            obstacleWarning.classList.remove('active');
+                        }
+                    } else if (data.type === 'ack') {
+                        console.log('Command acknowledged:', data.message);
+                    }
+                } catch (error) {
+                    console.error('Error parsing WebSocket message:', error);
+                }
+            };
+
+            systemState.ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                setStatus('Connection Error', false);
+            };
+
+            systemState.ws.onclose = () => {
+                console.log('WebSocket disconnected');
+                setStatus('Disconnected', false);
+                // Attempt to reconnect after 3 seconds
+                setTimeout(initializeWebSocket, 3000);
+            };
+        }
+
+        function sendWebSocketMessage(message) {
+            if (systemState.ws && systemState.ws.readyState === WebSocket.OPEN) {
+                systemState.ws.send(JSON.stringify(message));
+            }
+        }
 
         // ============= Event Listeners =============
         function initializeEventListeners() {
             // Servo sliders
             servoSliders.forEach((slider) => {
                 slider.addEventListener('input', handleServoChange, { passive: true });
-                slider.addEventListener('change', sendServoCommand, { passive: true });
-                
                 slider.addEventListener('pointerdown', (e) => {
                     e.target.setPointerCapture(e.pointerId);
                 });
-                
                 slider.addEventListener('pointerup', (e) => {
                     if (e.target.hasPointerCapture(e.pointerId)) {
                         e.target.releasePointerCapture(e.pointerId);
@@ -735,20 +789,11 @@ const char* HTML_CONTENT = R"(
         }
 
         function sendServoCommand() {
-            if (!systemState.connected) return;
-
-            const command = {
-                action: 'move_servo',
+            const message = {
+                type: 'servo',
                 servos: systemState.servos
             };
-
-            fetch('/api/servo', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(command),
-                signal: AbortSignal.timeout(5000)
-            })
-            .catch(error => console.error('Error sending servo command:', error));
+            sendWebSocketMessage(message);
         }
 
         function updateDisplay() {
@@ -777,20 +822,11 @@ const char* HTML_CONTENT = R"(
             systemState.motorCommand = cmd;
             updateMotorStatus(cmd);
 
-            if (!systemState.connected) return;
-
-            const command = {
-                action: 'motor_control',
+            const message = {
+                type: 'motor',
                 command: cmd
             };
-
-            fetch('/api/motor', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(command),
-                signal: AbortSignal.timeout(5000)
-            })
-            .catch(error => console.error('Error sending motor command:', error));
+            sendWebSocketMessage(message);
         }
 
         function updateMotorStatus(cmd) {
@@ -826,73 +862,9 @@ const char* HTML_CONTENT = R"(
             }
         }
 
-        // ============= Sensor Polling =============
-        function startSensorPolling() {
-            setInterval(pollSensorData, CONFIG.sensorUpdateInterval);
-        }
-
-        function pollSensorData() {
-            if (!systemState.connected) return;
-
-            fetch('/api/sensor', {
-                method: 'GET',
-                signal: AbortSignal.timeout(5000)
-            })
-            .then(response => response.json())
-            .then(data => {
-                if (data.distance !== undefined) {
-                    systemState.distance = data.distance;
-                    distanceDisplay.textContent = `${data.distance} cm`;
-                    
-                    // Check for obstacle
-                    if (data.distance < 20) {
-                        systemState.obstacleDetected = true;
-                        obstacleWarning.classList.add('active');
-                    } else {
-                        systemState.obstacleDetected = false;
-                        obstacleWarning.classList.remove('active');
-                    }
-                }
-            })
-            .catch(error => console.error('Error polling sensor:', error));
-        }
-
         // ============= Connection Management =============
-        function checkConnection() {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-            fetch('/api/status', {
-                method: 'GET',
-                signal: controller.signal
-            })
-            .then(response => {
-                clearTimeout(timeoutId);
-                if (!response.ok) throw new Error('Connection failed');
-                return response.json();
-            })
-            .then(data => {
-                systemState.connected = true;
-                setStatus('Connected', true);
-            })
-            .catch(error => {
-                clearTimeout(timeoutId);
-                systemState.connected = false;
-                setStatus('Disconnected', false);
-                setTimeout(checkConnection, 3000);
-            });
-        }
-
         function getIPAddress() {
-            fetch('/api/info', { method: 'GET', signal: AbortSignal.timeout(5000) })
-            .then(response => response.json())
-            .then(data => {
-                if (data.ip) ipAddressElement.textContent = data.ip;
-            })
-            .catch(error => {
-                console.error('Error getting IP address:', error);
-                ipAddressElement.textContent = 'N/A';
-            });
+            ipAddressElement.textContent = window.location.host;
         }
 
         function setStatus(message, connected) {
@@ -901,12 +873,13 @@ const char* HTML_CONTENT = R"(
             statusElement.classList.add(connected ? 'connected' : 'disconnected');
         }
 
-        // Periodic connection check
-        setInterval(checkConnection, 10000);
-
         // Page visibility handling
         document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) checkConnection();
+            if (!document.hidden) {
+                if (!systemState.ws || systemState.ws.readyState !== WebSocket.OPEN) {
+                    initializeWebSocket();
+                }
+            }
         });
     </script>
 </body>
@@ -915,10 +888,12 @@ const char* HTML_CONTENT = R"(
 
 // ============= Global Variables =============
 
-WebServer server(80);
+AsyncWebServer server(80);
+AsyncWebSocket ws("/ws");
 Servo servos[SERVO_COUNT];
 int servoAngles[SERVO_COUNT] = {90, 90, 90, 90, 90};
-unsigned long lastUpdate = 0;
+unsigned long lastSensorBroadcast = 0;
+int lastDistance = 0;
 
 // ============= Setup =============
 
@@ -929,7 +904,7 @@ void setup() {
     Serial.println("\n\n");
     Serial.println("========================================");
     Serial.println("ESP-32 Robotic Arm & Locomotion");
-    Serial.println("Complete Version with Embedded Web UI");
+    Serial.println("WebSocket Version");
     Serial.println("========================================");
     
     // Initialize Serial communication with Arduino Nano
@@ -952,9 +927,9 @@ void setup() {
     setupWiFiAP();
     Serial.println("✓ WiFi AP started");
     
-    // Set up Web Server routes
+    // Set up Web Server and WebSocket
     setupWebServer();
-    Serial.println("✓ Web Server routes configured");
+    Serial.println("✓ Web Server configured");
     
     // Start Server
     server.begin();
@@ -971,8 +946,6 @@ void setup() {
 // ============= Main Loop =============
 
 void loop() {
-    server.handleClient();
-    
     // Check for data from Arduino Nano
     if (nanoSerial.available()) {
         String data = nanoSerial.readStringUntil('\n');
@@ -981,8 +954,15 @@ void loop() {
         // Parse sensor data from Nano
         if (data.startsWith("DISTANCE:")) {
             int distance = data.substring(9).toInt();
+            lastDistance = distance;
             Serial.println("Distance from Nano: " + String(distance) + " cm");
         }
+    }
+    
+    // Broadcast sensor data to all WebSocket clients periodically
+    if (millis() - lastSensorBroadcast >= SENSOR_BROADCAST_INTERVAL) {
+        broadcastSensorData();
+        lastSensorBroadcast = millis();
     }
     
     delay(1);
@@ -1010,135 +990,110 @@ void setupWiFiAP() {
 }
 
 void setupWebServer() {
-    // Serve embedded HTML/CSS/JS
-    server.on("/", HTTP_GET, handleRoot);
-    server.on("/index.html", HTTP_GET, handleRoot);
+    // WebSocket handler
+    ws.onEvent(onWebSocketEvent);
+    server.addHandler(&ws);
     
-    // API Endpoints
-    server.on("/api/servo", HTTP_POST, handleServoCommand);
-    server.on("/api/servo", HTTP_GET, handleGetServoPositions);
-    server.on("/api/motor", HTTP_POST, handleMotorCommand);
-    server.on("/api/sensor", HTTP_GET, handleSensorData);
-    server.on("/api/status", HTTP_GET, handleStatus);
-    server.on("/api/info", HTTP_GET, handleInfo);
+    // Serve HTML
+    server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "text/html; charset=utf-8", HTML_CONTENT);
+    });
     
     // 404 handler
-    server.onNotFound(handle404);
+    server.onNotFound([](AsyncWebServerRequest *request) {
+        request->send(404, "application/json", "{\"error\":\"Not found\"}");
+    });
 }
 
-// ============= Web Server Handlers =============
+// ============= WebSocket Handler =============
 
-void handleRoot() {
-    server.send(200, "text/html; charset=utf-8", HTML_CONTENT);
+void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len) {
+    switch (type) {
+        case WS_EVT_CONNECT:
+            Serial.println("WebSocket client connected: " + String(client->id()));
+            break;
+            
+        case WS_EVT_DISCONNECT:
+            Serial.println("WebSocket client disconnected: " + String(client->id()));
+            break;
+            
+        case WS_EVT_DATA:
+            handleWebSocketData(client, data, len);
+            break;
+            
+        case WS_EVT_PONG:
+            break;
+            
+        case WS_EVT_ERROR:
+            Serial.println("WebSocket error");
+            break;
+    }
 }
 
-void handleServoCommand() {
-    if (!server.hasArg("plain")) {
-        server.send(400, "application/json", "{\"error\":\"No body provided\"}");
-        return;
+void handleWebSocketData(AsyncWebSocketClient *client, uint8_t *data, size_t len) {
+    // Convert data to string
+    String message = "";
+    for (size_t i = 0; i < len; i++) {
+        message += (char)data[i];
     }
     
-    String body = server.arg("plain");
+    // Parse JSON
     StaticJsonDocument<256> doc;
-    DeserializationError error = deserializeJson(doc, body);
+    DeserializationError error = deserializeJson(doc, message);
     
     if (error) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+        Serial.println("JSON parse error: " + String(error.c_str()));
         return;
     }
     
-    if (doc.containsKey("servos")) {
-        JsonArray servosArray = doc["servos"];
+    // Handle different message types
+    if (doc.containsKey("type")) {
+        String type = doc["type"];
         
-        for (int i = 0; i < SERVO_COUNT && i < servosArray.size(); i++) {
-            int angle = servosArray[i];
-            
-            if (angle >= SERVO_MIN_ANGLE && angle <= SERVO_MAX_ANGLE) {
-                servoAngles[i] = angle;
-                servos[i].write(angle);
-                Serial.println("Servo " + String(i + 1) + " → " + String(angle) + "°");
+        if (type == "servo") {
+            // Handle servo command
+            if (doc.containsKey("servos")) {
+                JsonArray servosArray = doc["servos"];
+                for (int i = 0; i < SERVO_COUNT && i < servosArray.size(); i++) {
+                    int angle = servosArray[i];
+                    if (angle >= SERVO_MIN_ANGLE && angle <= SERVO_MAX_ANGLE) {
+                        servoAngles[i] = angle;
+                        servos[i].write(angle);
+                        Serial.println("Servo " + String(i + 1) + " → " + String(angle) + "°");
+                    }
+                }
             }
+            
+            // Send acknowledgement
+            String ack = "{\"type\":\"ack\",\"message\":\"Servo command received\"}";
+            client->text(ack);
+            
+        } else if (type == "motor") {
+            // Handle motor command
+            if (doc.containsKey("command")) {
+                char cmd = doc["command"];
+                nanoSerial.print(cmd);
+                nanoSerial.flush();
+                Serial.println("Motor command sent to Nano: " + String(cmd));
+            }
+            
+            // Send acknowledgement
+            String ack = "{\"type\":\"ack\",\"message\":\"Motor command received\"}";
+            client->text(ack);
         }
     }
-    
-    lastUpdate = millis();
-    
-    server.send(200, "application/json", "{\"status\":\"ok\",\"servos\":" + arrayToJson() + "}");
 }
 
-void handleGetServoPositions() {
-    String response = "{\"servos\":" + arrayToJson() + "}";
-    server.send(200, "application/json", response);
-}
-
-void handleMotorCommand() {
-    if (!server.hasArg("plain")) {
-        server.send(400, "application/json", "{\"error\":\"No body provided\"}");
-        return;
-    }
-    
-    String body = server.arg("plain");
+void broadcastSensorData() {
     StaticJsonDocument<128> doc;
-    DeserializationError error = deserializeJson(doc, body);
+    doc["type"] = "sensor";
+    doc["distance"] = lastDistance;
+    doc["obstacle"] = lastDistance < 20 && lastDistance > 0;
     
-    if (error) {
-        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        return;
-    }
+    String sensorData;
+    serializeJson(doc, sensorData);
     
-    if (doc.containsKey("command")) {
-        char cmd = doc["command"];
-        
-        // Send command to Arduino Nano
-        nanoSerial.print(cmd);
-        nanoSerial.flush();
-        
-        Serial.println("Motor command sent to Nano: " + String(cmd));
-    }
-    
-    server.send(200, "application/json", "{\"status\":\"ok\"}");
-}
-
-void handleSensorData() {
-    // This will be populated by data from Arduino Nano
-    // For now, return a placeholder
-    StaticJsonDocument<128> doc;
-    doc["distance"] = 0;
-    doc["obstacle"] = false;
-    
-    String response;
-    serializeJson(doc, response);
-    server.send(200, "application/json", response);
-}
-
-void handleStatus() {
-    StaticJsonDocument<256> doc;
-    doc["status"] = "online";
-    doc["uptime"] = millis();
-    doc["signal"] = WiFi.RSSI();
-    doc["connected_devices"] = WiFi.softAPgetStationNum();
-    
-    String response;
-    serializeJson(doc, response);
-    server.send(200, "application/json", response);
-}
-
-void handleInfo() {
-    StaticJsonDocument<256> doc;
-    doc["device"] = "ESP32";
-    doc["name"] = "Robotic Arm & Locomotion Controller";
-    doc["ip"] = WiFi.softAPIP().toString();
-    doc["ssid"] = AP_SSID;
-    doc["servo_count"] = SERVO_COUNT;
-    doc["firmware_version"] = "3.0.0";
-    
-    String response;
-    serializeJson(doc, response);
-    server.send(200, "application/json", response);
-}
-
-void handle404() {
-    server.send(404, "application/json", "{\"error\":\"Not found\"}");
+    ws.textAll(sensorData);
 }
 
 // ============= Utility Functions =============

@@ -24,29 +24,37 @@
 // ============= Pin Configuration =============
 
 // L298N Motor Driver Pins
-#define IN1 2    // Motor 1 & 2 direction (left side)
-#define IN2 3    // Motor 1 & 2 direction (left side)
-#define IN3 4    // Motor 3 & 4 direction (right side)
-#define IN4 5    // Motor 3 & 4 direction (right side)
+#define IN1 8    // Motor 1 & 2 direction (left side)
+#define IN2 9    // Motor 1 & 2 direction (left side)
+#define IN3 10    // Motor 3 & 4 direction (right side)
+#define IN4 11    // Motor 3 & 4 direction (right side)
 
-#define ENA 6    // Motor 1 & 2 speed (PWM)
-#define ENB 10   // Motor 3 & 4 speed (PWM)
+#define ENA 7    // Motor 1 & 2 speed (PWM)
+#define ENB 12   // Motor 3 & 4 speed (PWM)
 
 // HC-SR04 Ultrasonic Sensor Pins
-#define TRIG_PIN 7   // Trigger pin
-#define ECHO_PIN 8   // Echo pin
+#define TRIG_PIN 5   // Trigger pin
+#define ECHO_PIN 6   // Echo pin
+
+// Buzzer Pin
+#define BUZZER_PIN 2   // Buzzer pin (can be any digital pin)
 
 // ============= Motor Speed Configuration =============
 #define MOTOR_SPEED 255      // Full speed (5V) - PWM value 0-255
 #define SAFE_DISTANCE 20     // cm - minimum safe distance before obstacle avoidance
 #define SENSOR_READ_INTERVAL 100  // milliseconds
 
+// ============= Buzzer Configuration =============
+#define BUZZER_PATTERN_DELAY 150  // ms - delay between beeps
+
 // ============= Global Variables =============
 
 unsigned long lastSensorRead = 0;
 unsigned long lastDistanceUpdate = 0;
+unsigned long lastBuzzerTime = 0;
 int currentDistance = 0;
 boolean obstacleDetected = false;
+boolean buzzerActive = false;
 char currentCommand = 'S';  // Current motor command
 
 // ============= Setup =============
@@ -66,6 +74,10 @@ void setup() {
     // Set sensor pins
     pinMode(TRIG_PIN, OUTPUT);
     pinMode(ECHO_PIN, INPUT);
+    
+    // Set buzzer pin
+    pinMode(BUZZER_PIN, OUTPUT);
+    digitalWrite(BUZZER_PIN, LOW);  // Start with buzzer off
     
     // Initialize all motors to stop
     stopAllMotors();
@@ -105,11 +117,19 @@ void loop() {
         if (currentDistance < SAFE_DISTANCE && currentDistance > 0) {
             if (!obstacleDetected) {
                 obstacleDetected = true;
-                Serial.println("OBSTACLE DETECTED! Stopping motors...");
+                Serial.println("OBSTACLE DETECTED! Stopping motors and sounding alarm...");
                 stopAllMotors();
+                triggerBuzzer();
+            } else {
+                // Continue buzzing while obstacle is detected
+                updateBuzzer();
             }
         } else {
-            obstacleDetected = false;
+            if (obstacleDetected) {
+                obstacleDetected = false;
+                stopBuzzer();
+                Serial.println("Obstacle cleared.");
+            }
         }
     }
     
@@ -258,6 +278,46 @@ int getDistance() {
     return 0;
 }
 
+// ============= Buzzer Functions =============
+
+/**
+ * Trigger buzzer alarm pattern when obstacle detected
+ * Creates a beeping pattern
+ */
+void triggerBuzzer() {
+    buzzerActive = true;
+    lastBuzzerTime = millis();
+}
+
+/**
+ * Update buzzer state - creates beeping pattern
+ * Buzzes for 100ms, pauses for 150ms, repeats
+ */
+void updateBuzzer() {
+    if (!buzzerActive) return;
+    
+    unsigned long currentTime = millis();
+    unsigned long elapsed = currentTime - lastBuzzerTime;
+    
+    // Beep pattern: 100ms on, 150ms off (total 250ms cycle)
+    if (elapsed % 250 < 100) {
+        // Buzzer ON
+        digitalWrite(BUZZER_PIN, HIGH);
+    } else {
+        // Buzzer OFF
+        digitalWrite(BUZZER_PIN, LOW);
+    }
+}
+
+/**
+ * Stop buzzer immediately
+ */
+void stopBuzzer() {
+    buzzerActive = false;
+    digitalWrite(BUZZER_PIN, LOW);
+    Serial.println("Buzzer stopped.");
+}
+
 // ============= Debug Functions =============
 
 /**
@@ -268,6 +328,7 @@ void printStatus() {
     Serial.println("Current Command: " + String(currentCommand));
     Serial.println("Distance: " + String(currentDistance) + " cm");
     Serial.println("Obstacle Detected: " + String(obstacleDetected ? "YES" : "NO"));
+    Serial.println("Buzzer Active: " + String(buzzerActive ? "YES" : "NO"));
     Serial.println("Motor Speed: " + String(MOTOR_SPEED));
     Serial.println("Safe Distance: " + String(SAFE_DISTANCE) + " cm");
 }
