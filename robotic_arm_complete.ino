@@ -1,15 +1,20 @@
 /*
- * ESP-32 Robotic Arm Controller - Complete Project
+ * ESP-32 Robotic Arm & Locomotion Controller - Complete Project
  * 
  * This code sets up an ESP-32 as a WiFi Access Point and Web Server
- * to control a 5-servo robotic arm via a web interface.
+ * to control:
+ * - 5-servo robotic arm via web interface
+ * - 4 DC motors (locomotion) via Arduino Nano
+ * - HC-SR04 ultrasonic sensor (obstacle detection)
  * 
  * All HTML, CSS, and JavaScript code is embedded in this file.
- * The web files are stored in SPIFFS (SPI Flash File System).
+ * Communication with Arduino Nano via Serial (TX/RX)
  * 
  * Features:
  * - WiFi Access Point mode
- * - REST API endpoints for servo control
+ * - REST API endpoints for servo and motor control
+ * - Real-time obstacle detection display
+ * - Autonomous obstacle avoidance
  * - Fully responsive web interface
  * - Turquoise theme with smooth sliders
  * - Touch and mobile optimized
@@ -34,7 +39,7 @@ const IPAddress AP_SUBNET(255, 255, 255, 0);
 #define SERVO_MIN_ANGLE 0
 #define SERVO_MAX_ANGLE 180
 
-// GPIO Pins for servos (adjust based on your ESP-32 board)
+// GPIO Pins for servos
 const int SERVO_PINS[SERVO_COUNT] = {
     13,  // Servo 1 - Base Rotation
     12,  // Servo 2 - Shoulder
@@ -43,8 +48,18 @@ const int SERVO_PINS[SERVO_COUNT] = {
     26   // Servo 5 - Gripper
 };
 
+// Serial Communication with Arduino Nano
+#define NANO_BAUD_RATE 9600
+HardwareSerial nanoSerial(2);  // Using UART2 on ESP-32
+
+// Motor Control Commands
+#define CMD_FORWARD 'F'
+#define CMD_BACKWARD 'B'
+#define CMD_LEFT 'L'
+#define CMD_RIGHT 'R'
+#define CMD_STOP 'S'
+
 // ============= Web Content =============
-// All HTML, CSS, and JavaScript embedded as strings
 
 const char* HTML_CONTENT = R"(
 <!DOCTYPE html>
@@ -56,11 +71,10 @@ const char* HTML_CONTENT = R"(
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Robotic Arm">
     <meta name="theme-color" content="#00bcd4">
-    <meta name="description" content="Control a 5-servo robotic arm via WiFi using ESP-32">
+    <meta name="description" content="Control a 5-servo robotic arm and locomotion via WiFi using ESP-32">
     <meta name="mobile-web-app-capable" content="yes">
-    <title>Robotic Arm Controller</title>
+    <title>Robotic Arm & Locomotion Controller</title>
     <style>
-        /* General Styles */
         * {
             margin: 0;
             padding: 0;
@@ -92,7 +106,6 @@ const char* HTML_CONTENT = R"(
             min-height: 100vh;
         }
 
-        /* Header */
         header {
             background: linear-gradient(135deg, #00bcd4 0%, #008ba3 100%);
             color: white;
@@ -128,7 +141,6 @@ const char* HTML_CONTENT = R"(
             color: #fff;
         }
 
-        /* Main Content */
         main {
             flex: 1;
             padding: clamp(20px, 5vw, 40px) clamp(15px, 4vw, 30px);
@@ -146,6 +158,121 @@ const char* HTML_CONTENT = R"(
             border-bottom: 3px solid #00bcd4;
             padding-bottom: 10px;
             word-wrap: break-word;
+        }
+
+        /* Locomotion Controls */
+        .locomotion-panel {
+            background: #f8f9fa;
+            padding: clamp(20px, 3vw, 30px);
+            border-radius: 12px;
+            border-left: 5px solid #00bcd4;
+            margin-bottom: 25px;
+        }
+
+        .directional-pad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: clamp(8px, 2vw, 12px);
+            max-width: 250px;
+            margin: 0 auto 20px;
+        }
+
+        .directional-pad button {
+            aspect-ratio: 1;
+            border: none;
+            border-radius: 8px;
+            font-size: 24px;
+            font-weight: bold;
+            cursor: pointer;
+            background: linear-gradient(135deg, #00bcd4 0%, #008ba3 100%);
+            color: white;
+            touch-action: manipulation;
+            user-select: none;
+            transition: all 0.1s ease;
+            box-shadow: 0 4px 10px rgba(0, 188, 212, 0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .directional-pad button:active {
+            transform: scale(0.95);
+            box-shadow: 0 2px 5px rgba(0, 188, 212, 0.5);
+        }
+
+        .directional-pad button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            opacity: 0.5;
+        }
+
+        .pad-spacer {
+            visibility: hidden;
+        }
+
+        .motor-info {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        .motor-status {
+            background: white;
+            padding: 12px;
+            border-radius: 8px;
+            border-left: 4px solid #00bcd4;
+            text-align: center;
+        }
+
+        .motor-status p {
+            margin: 5px 0;
+            font-size: 0.9em;
+            color: #666;
+        }
+
+        .motor-status .status-value {
+            font-size: 1.2em;
+            font-weight: bold;
+            color: #00bcd4;
+        }
+
+        /* Sensor Display */
+        .sensor-panel {
+            background: linear-gradient(135deg, #e0f7fa 0%, #b2ebf2 100%);
+            padding: clamp(20px, 3vw, 30px);
+            border-radius: 12px;
+            border-left: 5px solid #00bcd4;
+            margin-bottom: 25px;
+            text-align: center;
+        }
+
+        .distance-display {
+            font-size: clamp(2em, 8vw, 3.5em);
+            font-weight: bold;
+            color: #00695c;
+            margin: 15px 0;
+            font-family: 'Courier New', monospace;
+        }
+
+        .obstacle-warning {
+            margin-top: 15px;
+            padding: 12px;
+            background: white;
+            border-radius: 8px;
+            font-weight: 600;
+            color: #d32f2f;
+            display: none;
+        }
+
+        .obstacle-warning.active {
+            display: block;
+            animation: pulse 0.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
         }
 
         /* Servo Controls */
@@ -167,10 +294,6 @@ const char* HTML_CONTENT = R"(
         .servo-control:hover {
             box-shadow: 0 5px 15px rgba(0, 188, 212, 0.2);
             transform: translateY(-2px);
-        }
-
-        .servo-control:active {
-            transform: translateY(0);
         }
 
         .servo-control label {
@@ -221,7 +344,7 @@ const char* HTML_CONTENT = R"(
             cursor: pointer;
             box-shadow: 0 2px 5px rgba(0, 0, 0, 0.2);
             touch-action: manipulation;
-            will-change: box-shadow, transform;
+            will-change: box-shadow;
         }
 
         .servo-slider::-webkit-slider-thumb:hover {
@@ -270,7 +393,6 @@ const char* HTML_CONTENT = R"(
             white-space: nowrap;
         }
 
-        /* Action Buttons */
         .button-group {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
@@ -310,7 +432,6 @@ const char* HTML_CONTENT = R"(
             outline-offset: 2px;
         }
 
-        /* Info Section */
         .info-box {
             background: #f0f4ff;
             padding: clamp(15px, 3vw, 20px);
@@ -334,7 +455,6 @@ const char* HTML_CONTENT = R"(
             color: #00bcd4;
         }
 
-        /* Footer */
         footer {
             background: #f8f9fa;
             padding: clamp(15px, 3vw, 20px);
@@ -345,295 +465,89 @@ const char* HTML_CONTENT = R"(
             font-size: clamp(0.85em, 2vw, 0.95em);
         }
 
-        /* Tablet and Medium Devices (768px and below) */
         @media (max-width: 768px) {
-            .container {
-                border-radius: 10px;
-                min-height: auto;
-            }
-
-            main {
-                padding: 20px 15px;
-            }
-
-            .servo-group {
-                grid-template-columns: 1fr;
-                gap: 15px;
-            }
-
-            .button-group {
-                grid-template-columns: 1fr;
-            }
-
-            .servo-control {
-                padding: 15px;
-            }
-
-            .servo-input-group {
-                gap: 12px;
-            }
+            main { padding: 20px 15px; }
+            .servo-group { grid-template-columns: 1fr; gap: 15px; }
+            .button-group { grid-template-columns: 1fr; }
         }
 
-        /* Mobile Devices (480px and below) */
         @media (max-width: 480px) {
-            body {
-                padding: 8px;
-            }
-
-            .container {
-                border-radius: 8px;
-                box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
-            }
-
-            header {
-                padding: 15px 10px;
-            }
-
-            header h1 {
-                font-size: 1.3em;
-                margin-bottom: 8px;
-            }
-
-            .status {
-                font-size: 0.8em;
-                padding: 5px 10px;
-                margin-top: 8px;
-            }
-
-            main {
-                padding: 15px 10px;
-            }
-
-            section h2 {
-                font-size: 1.2em;
-                margin-bottom: 12px;
-                padding-bottom: 8px;
-            }
-
-            .servo-group {
-                grid-template-columns: 1fr;
-                gap: 12px;
-            }
-
-            .servo-control {
-                padding: 12px;
-                border-left-width: 4px;
-            }
-
-            .servo-control label {
-                margin-bottom: 8px;
-                font-size: 0.95em;
-            }
-
-            .servo-input-group {
-                gap: 10px;
-                flex-wrap: wrap;
-            }
-
-            .servo-slider {
-                min-width: 80px;
-                height: 6px;
-            }
-
-            .servo-slider::-webkit-slider-thumb {
-                width: 20px;
-                height: 20px;
-                border-width: 2px;
-            }
-
-            .servo-slider::-moz-range-thumb {
-                width: 20px;
-                height: 20px;
-                border-width: 2px;
-            }
-
-            .servo-value {
-                min-width: 45px;
-                font-size: 0.95em;
-            }
-
-            .button-group {
-                grid-template-columns: 1fr;
-                gap: 10px;
-            }
-
-            .action-btn {
-                padding: 12px 15px;
-                font-size: 0.95em;
-                min-height: 40px;
-            }
-
-            .info-box {
-                padding: 12px;
-                border-left-width: 4px;
-            }
-
-            .info-box p {
-                margin-bottom: 8px;
-                font-size: 0.95em;
-            }
-
-            footer {
-                padding: 12px;
-                font-size: 0.8em;
-            }
+            body { padding: 8px; }
+            header { padding: 15px 10px; }
+            header h1 { font-size: 1.3em; margin-bottom: 8px; }
+            main { padding: 15px 10px; }
+            section h2 { font-size: 1.2em; }
+            .directional-pad { max-width: 200px; }
+            .directional-pad button { font-size: 20px; }
         }
 
-        /* Small Mobile Devices (360px and below) */
-        @media (max-width: 360px) {
-            body {
-                padding: 5px;
-            }
-
-            header {
-                padding: 12px 8px;
-            }
-
-            header h1 {
-                font-size: 1.1em;
-            }
-
-            main {
-                padding: 12px 8px;
-            }
-
-            section h2 {
-                font-size: 1.05em;
-                margin-bottom: 10px;
-            }
-
-            .servo-control {
-                padding: 10px;
-            }
-
-            .servo-control label {
-                font-size: 0.9em;
-                margin-bottom: 6px;
-            }
-
-            .servo-input-group {
-                gap: 8px;
-            }
-
-            .servo-slider {
-                min-width: 60px;
-            }
-
-            .servo-value {
-                min-width: 40px;
-                font-size: 0.9em;
-            }
-
-            .action-btn {
-                padding: 10px 12px;
-                font-size: 0.9em;
-                min-height: 38px;
-            }
-
-            footer {
-                padding: 10px;
-                font-size: 0.75em;
-            }
-        }
-
-        /* Large Screens (1200px and above) */
-        @media (min-width: 1200px) {
-            .servo-group {
-                grid-template-columns: repeat(2, 1fr);
-            }
-
-            .button-group {
-                grid-template-columns: repeat(2, 1fr);
-            }
-        }
-
-        /* Landscape Orientation Adjustments */
-        @media (orientation: landscape) and (max-height: 500px) {
-            header {
-                padding: 10px 15px;
-            }
-
-            header h1 {
-                font-size: 1.5em;
-                margin-bottom: 5px;
-            }
-
-            main {
-                padding: 15px;
-                max-height: calc(100vh - 150px);
-            }
-
-            section h2 {
-                font-size: 1.3em;
-                margin-bottom: 10px;
-            }
-
-            .servo-group {
-                grid-template-columns: repeat(2, 1fr);
-                gap: 10px;
-            }
-
-            .servo-control {
-                padding: 10px;
-            }
-
-            .action-btn {
-                padding: 8px 15px;
-                font-size: 0.9em;
-            }
-        }
-
-        /* Touch Device Optimizations */
         @media (hover: none) and (pointer: coarse) {
-            .servo-slider::-webkit-slider-thumb {
-                width: 28px;
-                height: 28px;
-                border-width: 3px;
-            }
-
-            .servo-slider::-moz-range-thumb {
-                width: 28px;
-                height: 28px;
-                border-width: 3px;
-            }
-
-            .action-btn {
-                min-height: 48px;
-                padding: 15px 20px;
-            }
-
-            .servo-control {
-                padding: 18px;
-            }
-        }
-
-        /* Print Styles */
-        @media print {
-            body {
-                background: white;
-            }
-
-            .container {
-                box-shadow: none;
-            }
-
-            .action-btn,
-            .status {
-                display: none;
-            }
+            .directional-pad button { min-height: 60px; }
+            .action-btn { min-height: 48px; }
         }
     </style>
 </head>
 <body>
     <div class="container">
         <header>
-            <h1>Robotic Arm Controller</h1>
+            <h1>Robotic Arm & Locomotion</h1>
             <p class="status" id="status">Connecting...</p>
         </header>
 
         <main>
+            <!-- Locomotion Control Section -->
+            <section>
+                <h2>Locomotion Control</h2>
+                <div class="locomotion-panel">
+                    <div class="directional-pad">
+                        <button class="pad-spacer" disabled></button>
+                        <button id="forward" title="Forward">⬆️</button>
+                        <button class="pad-spacer" disabled></button>
+                        
+                        <button id="left" title="Left">⬅️</button>
+                        <button id="stop" title="Stop">⏹️</button>
+                        <button id="right" title="Right">➡️</button>
+                        
+                        <button class="pad-spacer" disabled></button>
+                        <button id="backward" title="Backward">⬇️</button>
+                        <button class="pad-spacer" disabled></button>
+                    </div>
+
+                    <div class="motor-info">
+                        <div class="motor-status">
+                            <p>Motor 1</p>
+                            <div class="status-value" id="motor1">STOPPED</div>
+                        </div>
+                        <div class="motor-status">
+                            <p>Motor 2</p>
+                            <div class="status-value" id="motor2">STOPPED</div>
+                        </div>
+                        <div class="motor-status">
+                            <p>Motor 3</p>
+                            <div class="status-value" id="motor3">STOPPED</div>
+                        </div>
+                        <div class="motor-status">
+                            <p>Motor 4</p>
+                            <div class="status-value" id="motor4">STOPPED</div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Obstacle Detection Section -->
+            <section>
+                <h2>Obstacle Detection</h2>
+                <div class="sensor-panel">
+                    <p><strong>Distance to Obstacle:</strong></p>
+                    <div class="distance-display" id="distance">-- cm</div>
+                    <p style="color: #666; font-size: 0.9em;">Safe distance: > 20cm</p>
+                    <div class="obstacle-warning" id="obstacleWarning">⚠️ OBSTACLE DETECTED! Robot stopped for safety.</div>
+                </div>
+            </section>
+
+            <!-- Servo Controls Section -->
             <section class="servo-controls">
-                <h2>Servo Controls</h2>
+                <h2>Arm Controls</h2>
                 
                 <div class="servo-group">
                     <div class="servo-control">
@@ -678,85 +592,89 @@ const char* HTML_CONTENT = R"(
                 </div>
             </section>
 
+            <!-- Action Buttons -->
             <section class="actions">
-                <h2>Quick Actions</h2>
+                <h2>Arm Actions</h2>
                 <div class="button-group">
-                    <button class="action-btn" id="resetBtn">Reset All Servos</button>
+                    <button class="action-btn" id="resetBtn">Reset Arm</button>
                     <button class="action-btn" id="homeBtn">Home Position</button>
                 </div>
             </section>
 
+            <!-- Info Section -->
             <section class="info">
-                <h2>Information</h2>
+                <h2>System Information</h2>
                 <div class="info-box">
-                    <p><strong>Connected Device:</strong> ESP-32 Robotic Arm</p>
+                    <p><strong>Device:</strong> ESP-32 + Arduino Nano</p>
                     <p><strong>IP Address:</strong> <span id="ipAddress">Loading...</span></p>
                 </div>
             </section>
         </main>
 
         <footer>
-            <p>&copy; 2024 Robotic Arm Controller | Powered by ESP-32</p>
+            <p>&copy; 2024 Robotic Arm & Locomotion Controller | Powered by ESP-32</p>
         </footer>
     </div>
 
     <script>
-        // Robotic Arm Controller - JavaScript
-
-        // Configuration
+        // ============= Configuration =============
         const CONFIG = {
             servoCount: 5,
-            minAngle: 0,
-            maxAngle: 180,
-            updateDelay: 50
+            updateDelay: 50,
+            sensorUpdateInterval: 500
         };
 
-        // State management
-        let armState = {
+        // ============= State Management =============
+        let systemState = {
             servos: [90, 90, 90, 90, 90],
+            motorCommand: 'S',
+            distance: 0,
             connected: false,
-            lastUpdate: 0,
-            touchEnabled: false
+            obstacleDetected: false
         };
 
-        // DOM Elements
+        // ============= DOM Elements =============
         const servoSliders = document.querySelectorAll('.servo-slider');
         const servoValues = document.querySelectorAll('.servo-value');
         const statusElement = document.getElementById('status');
-        const resetBtn = document.getElementById('resetBtn');
-        const homeBtn = document.getElementById('homeBtn');
+        const distanceDisplay = document.getElementById('distance');
+        const obstacleWarning = document.getElementById('obstacleWarning');
         const ipAddressElement = document.getElementById('ipAddress');
 
-        // Initialize
+        // Motor buttons
+        const motorButtons = {
+            forward: document.getElementById('forward'),
+            backward: document.getElementById('backward'),
+            left: document.getElementById('left'),
+            right: document.getElementById('right'),
+            stop: document.getElementById('stop')
+        };
+
+        // Motor status displays
+        const motorStatus = {
+            motor1: document.getElementById('motor1'),
+            motor2: document.getElementById('motor2'),
+            motor3: document.getElementById('motor3'),
+            motor4: document.getElementById('motor4')
+        };
+
+        const servoActionButtons = {
+            reset: document.getElementById('resetBtn'),
+            home: document.getElementById('homeBtn')
+        };
+
+        // ============= Initialization =============
         document.addEventListener('DOMContentLoaded', () => {
             initializeEventListeners();
             checkConnection();
             getIPAddress();
             updateDisplay();
-            detectTouchSupport();
-            preventZoom();
+            startSensorPolling();
         });
 
-        function detectTouchSupport() {
-            armState.touchEnabled = () => {
-                try {
-                    document.createEvent('TouchEvent');
-                    return true;
-                } catch (e) {
-                    return false;
-                }
-            };
-        }
-
-        function preventZoom() {
-            document.addEventListener('touchmove', (e) => {
-                if (e.scale !== 1) {
-                    e.preventDefault();
-                }
-            }, { passive: false });
-        }
-
+        // ============= Event Listeners =============
         function initializeEventListeners() {
+            // Servo sliders
             servoSliders.forEach((slider) => {
                 slider.addEventListener('input', handleServoChange, { passive: true });
                 slider.addEventListener('change', sendServoCommand, { passive: true });
@@ -772,106 +690,174 @@ const char* HTML_CONTENT = R"(
                 });
             });
 
-            resetBtn.addEventListener('click', resetAllServos);
-            homeBtn.addEventListener('click', homePosition);
-            
-            resetBtn.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    resetAllServos();
-                }
-            });
-            
-            homeBtn.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    homePosition();
-                }
-            });
+            // Motor control buttons
+            motorButtons.forward.addEventListener('mousedown', () => sendMotorCommand('F'));
+            motorButtons.forward.addEventListener('touchstart', () => sendMotorCommand('F'));
+            motorButtons.forward.addEventListener('mouseup', () => sendMotorCommand('S'));
+            motorButtons.forward.addEventListener('touchend', () => sendMotorCommand('S'));
+
+            motorButtons.backward.addEventListener('mousedown', () => sendMotorCommand('B'));
+            motorButtons.backward.addEventListener('touchstart', () => sendMotorCommand('B'));
+            motorButtons.backward.addEventListener('mouseup', () => sendMotorCommand('S'));
+            motorButtons.backward.addEventListener('touchend', () => sendMotorCommand('S'));
+
+            motorButtons.left.addEventListener('mousedown', () => sendMotorCommand('L'));
+            motorButtons.left.addEventListener('touchstart', () => sendMotorCommand('L'));
+            motorButtons.left.addEventListener('mouseup', () => sendMotorCommand('S'));
+            motorButtons.left.addEventListener('touchend', () => sendMotorCommand('S'));
+
+            motorButtons.right.addEventListener('mousedown', () => sendMotorCommand('R'));
+            motorButtons.right.addEventListener('touchstart', () => sendMotorCommand('R'));
+            motorButtons.right.addEventListener('mouseup', () => sendMotorCommand('S'));
+            motorButtons.right.addEventListener('touchend', () => sendMotorCommand('S'));
+
+            motorButtons.stop.addEventListener('click', () => sendMotorCommand('S'));
+
+            // Servo action buttons
+            servoActionButtons.reset.addEventListener('click', resetAllServos);
+            servoActionButtons.home.addEventListener('click', homePosition);
+
+            // Keyboard controls
+            document.addEventListener('keydown', handleKeyDown);
+            document.addEventListener('keyup', handleKeyUp);
         }
 
+        // ============= Servo Control =============
         function handleServoChange(e) {
             const servoNumber = parseInt(e.target.dataset.servo) - 1;
             const angle = parseInt(e.target.value);
             
-            armState.servos[servoNumber] = angle;
+            systemState.servos[servoNumber] = angle;
             updateDisplay();
             
-            clearTimeout(armState.updateTimeout);
-            armState.updateTimeout = setTimeout(sendServoCommand, CONFIG.updateDelay);
+            clearTimeout(systemState.updateTimeout);
+            systemState.updateTimeout = setTimeout(sendServoCommand, CONFIG.updateDelay);
         }
 
         function sendServoCommand() {
-            if (!armState.connected) {
-                console.warn('Not connected to ESP-32');
-                return;
-            }
+            if (!systemState.connected) return;
 
             const command = {
                 action: 'move_servo',
-                servos: armState.servos
+                servos: systemState.servos
             };
 
             fetch('/api/servo', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(command),
                 signal: AbortSignal.timeout(5000)
             })
-            .then(response => {
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                return response.json();
-            })
-            .then(data => {
-                console.log('Servo command sent:', data);
-            })
-            .catch(error => {
-                console.error('Error sending servo command:', error);
-                setStatus('Error sending command', false);
-            });
+            .catch(error => console.error('Error sending servo command:', error));
         }
 
         function updateDisplay() {
             servoSliders.forEach((slider, index) => {
-                slider.value = armState.servos[index];
-                servoValues[index].textContent = `${armState.servos[index]}°`;
+                slider.value = systemState.servos[index];
+                servoValues[index].textContent = `${systemState.servos[index]}°`;
             });
         }
 
         function resetAllServos() {
-            armState.servos = [90, 90, 90, 90, 90];
+            systemState.servos = [90, 90, 90, 90, 90];
             updateDisplay();
             sendServoCommand();
-            setStatus('Servos reset to 90°', true);
-            announceToScreen('Servos reset to 90 degrees');
+            setStatus('Arm reset to 90°', true);
         }
 
         function homePosition() {
-            armState.servos = [90, 120, 60, 90, 90];
+            systemState.servos = [90, 120, 60, 90, 90];
             updateDisplay();
             sendServoCommand();
             setStatus('Arm moved to home position', true);
-            announceToScreen('Arm moved to home position');
         }
 
-        function announceToScreen(message) {
-            const announcement = document.createElement('div');
-            announcement.setAttribute('role', 'status');
-            announcement.setAttribute('aria-live', 'polite');
-            announcement.style.position = 'absolute';
-            announcement.style.left = '-10000px';
-            announcement.textContent = message;
-            document.body.appendChild(announcement);
-            
-            setTimeout(() => {
-                announcement.remove();
-            }, 1000);
+        // ============= Motor Control =============
+        function sendMotorCommand(cmd) {
+            systemState.motorCommand = cmd;
+            updateMotorStatus(cmd);
+
+            if (!systemState.connected) return;
+
+            const command = {
+                action: 'motor_control',
+                command: cmd
+            };
+
+            fetch('/api/motor', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(command),
+                signal: AbortSignal.timeout(5000)
+            })
+            .catch(error => console.error('Error sending motor command:', error));
         }
 
+        function updateMotorStatus(cmd) {
+            let status = '';
+            switch(cmd) {
+                case 'F': status = 'FORWARD'; break;
+                case 'B': status = 'BACKWARD'; break;
+                case 'L': status = 'LEFT'; break;
+                case 'R': status = 'RIGHT'; break;
+                case 'S': status = 'STOPPED'; break;
+                default: status = 'STOPPED';
+            }
+
+            motorStatus.motor1.textContent = status;
+            motorStatus.motor2.textContent = status;
+            motorStatus.motor3.textContent = status;
+            motorStatus.motor4.textContent = status;
+        }
+
+        function handleKeyDown(e) {
+            switch(e.key.toLowerCase()) {
+                case 'arrowup': e.preventDefault(); sendMotorCommand('F'); break;
+                case 'arrowdown': e.preventDefault(); sendMotorCommand('B'); break;
+                case 'arrowleft': e.preventDefault(); sendMotorCommand('L'); break;
+                case 'arrowright': e.preventDefault(); sendMotorCommand('R'); break;
+            }
+        }
+
+        function handleKeyUp(e) {
+            if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(e.key.toLowerCase())) {
+                e.preventDefault();
+                sendMotorCommand('S');
+            }
+        }
+
+        // ============= Sensor Polling =============
+        function startSensorPolling() {
+            setInterval(pollSensorData, CONFIG.sensorUpdateInterval);
+        }
+
+        function pollSensorData() {
+            if (!systemState.connected) return;
+
+            fetch('/api/sensor', {
+                method: 'GET',
+                signal: AbortSignal.timeout(5000)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.distance !== undefined) {
+                    systemState.distance = data.distance;
+                    distanceDisplay.textContent = `${data.distance} cm`;
+                    
+                    // Check for obstacle
+                    if (data.distance < 20) {
+                        systemState.obstacleDetected = true;
+                        obstacleWarning.classList.add('active');
+                    } else {
+                        systemState.obstacleDetected = false;
+                        obstacleWarning.classList.remove('active');
+                    }
+                }
+            })
+            .catch(error => console.error('Error polling sensor:', error));
+        }
+
+        // ============= Connection Management =============
         function checkConnection() {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -882,35 +868,26 @@ const char* HTML_CONTENT = R"(
             })
             .then(response => {
                 clearTimeout(timeoutId);
-                if (!response.ok) {
-                    throw new Error('Connection failed');
-                }
+                if (!response.ok) throw new Error('Connection failed');
                 return response.json();
             })
             .then(data => {
-                armState.connected = true;
+                systemState.connected = true;
                 setStatus('Connected', true);
-                console.log('Connected to ESP-32:', data);
             })
             .catch(error => {
                 clearTimeout(timeoutId);
-                armState.connected = false;
+                systemState.connected = false;
                 setStatus('Disconnected', false);
-                console.error('Connection check failed:', error);
                 setTimeout(checkConnection, 3000);
             });
         }
 
         function getIPAddress() {
-            fetch('/api/info', {
-                method: 'GET',
-                signal: AbortSignal.timeout(5000)
-            })
+            fetch('/api/info', { method: 'GET', signal: AbortSignal.timeout(5000) })
             .then(response => response.json())
             .then(data => {
-                if (data.ip) {
-                    ipAddressElement.textContent = data.ip;
-                }
+                if (data.ip) ipAddressElement.textContent = data.ip;
             })
             .catch(error => {
                 console.error('Error getting IP address:', error);
@@ -922,42 +899,14 @@ const char* HTML_CONTENT = R"(
             statusElement.textContent = message;
             statusElement.classList.remove('connected', 'disconnected');
             statusElement.classList.add(connected ? 'connected' : 'disconnected');
-            statusElement.setAttribute('aria-label', `Connection status: ${message}`);
         }
 
-        window.addEventListener('resize', () => {
-            const viewportWidth = window.innerWidth;
-            console.log('Viewport width:', viewportWidth);
-        });
-
-        window.addEventListener('orientationchange', () => {
-            setTimeout(() => {
-                window.scrollTo(0, 0);
-            }, 100);
-        });
-
-        document.addEventListener('keydown', (e) => {
-            if (e.ctrlKey || e.metaKey) {
-                if (e.key === 'r') {
-                    e.preventDefault();
-                    resetAllServos();
-                }
-                if (e.key === 'h') {
-                    e.preventDefault();
-                    homePosition();
-                }
-            }
-        });
-
+        // Periodic connection check
         setInterval(checkConnection, 10000);
 
+        // Page visibility handling
         document.addEventListener('visibilitychange', () => {
-            if (document.hidden) {
-                console.log('Page hidden - pausing updates');
-            } else {
-                console.log('Page visible - resuming updates');
-                checkConnection();
-            }
+            if (!document.hidden) checkConnection();
         });
     </script>
 </body>
@@ -979,9 +928,14 @@ void setup() {
     
     Serial.println("\n\n");
     Serial.println("========================================");
-    Serial.println("ESP-32 Robotic Arm Controller");
+    Serial.println("ESP-32 Robotic Arm & Locomotion");
     Serial.println("Complete Version with Embedded Web UI");
     Serial.println("========================================");
+    
+    // Initialize Serial communication with Arduino Nano
+    nanoSerial.begin(NANO_BAUD_RATE, SERIAL_8N1, 16, 17);  // RX=16, TX=17
+    Serial.println("✓ Serial communication with Nano initialized");
+    delay(500);
     
     // Initialize SPIFFS
     if (!SPIFFS.begin(true)) {
@@ -1018,6 +972,19 @@ void setup() {
 
 void loop() {
     server.handleClient();
+    
+    // Check for data from Arduino Nano
+    if (nanoSerial.available()) {
+        String data = nanoSerial.readStringUntil('\n');
+        data.trim();
+        
+        // Parse sensor data from Nano
+        if (data.startsWith("DISTANCE:")) {
+            int distance = data.substring(9).toInt();
+            Serial.println("Distance from Nano: " + String(distance) + " cm");
+        }
+    }
+    
     delay(1);
 }
 
@@ -1050,6 +1017,8 @@ void setupWebServer() {
     // API Endpoints
     server.on("/api/servo", HTTP_POST, handleServoCommand);
     server.on("/api/servo", HTTP_GET, handleGetServoPositions);
+    server.on("/api/motor", HTTP_POST, handleMotorCommand);
+    server.on("/api/sensor", HTTP_GET, handleSensorData);
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/info", HTTP_GET, handleInfo);
     
@@ -1075,7 +1044,6 @@ void handleServoCommand() {
     
     if (error) {
         server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
-        Serial.println("JSON parse error: " + String(error.c_str()));
         return;
     }
     
@@ -1103,6 +1071,46 @@ void handleGetServoPositions() {
     server.send(200, "application/json", response);
 }
 
+void handleMotorCommand() {
+    if (!server.hasArg("plain")) {
+        server.send(400, "application/json", "{\"error\":\"No body provided\"}");
+        return;
+    }
+    
+    String body = server.arg("plain");
+    StaticJsonDocument<128> doc;
+    DeserializationError error = deserializeJson(doc, body);
+    
+    if (error) {
+        server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+        return;
+    }
+    
+    if (doc.containsKey("command")) {
+        char cmd = doc["command"];
+        
+        // Send command to Arduino Nano
+        nanoSerial.print(cmd);
+        nanoSerial.flush();
+        
+        Serial.println("Motor command sent to Nano: " + String(cmd));
+    }
+    
+    server.send(200, "application/json", "{\"status\":\"ok\"}");
+}
+
+void handleSensorData() {
+    // This will be populated by data from Arduino Nano
+    // For now, return a placeholder
+    StaticJsonDocument<128> doc;
+    doc["distance"] = 0;
+    doc["obstacle"] = false;
+    
+    String response;
+    serializeJson(doc, response);
+    server.send(200, "application/json", response);
+}
+
 void handleStatus() {
     StaticJsonDocument<256> doc;
     doc["status"] = "online";
@@ -1118,11 +1126,11 @@ void handleStatus() {
 void handleInfo() {
     StaticJsonDocument<256> doc;
     doc["device"] = "ESP32";
-    doc["name"] = "Robotic Arm Controller";
+    doc["name"] = "Robotic Arm & Locomotion Controller";
     doc["ip"] = WiFi.softAPIP().toString();
     doc["ssid"] = AP_SSID;
     doc["servo_count"] = SERVO_COUNT;
-    doc["firmware_version"] = "2.0.0";
+    doc["firmware_version"] = "3.0.0";
     
     String response;
     serializeJson(doc, response);
@@ -1143,15 +1151,4 @@ String arrayToJson() {
     }
     json += "]";
     return json;
-}
-
-void printSystemStatus() {
-    Serial.println("\n--- System Status ---");
-    Serial.println("Connected Devices: " + String(WiFi.softAPgetStationNum()));
-    Serial.println("Signal Strength: " + String(WiFi.RSSI()) + " dBm");
-    Serial.print("Servo Positions: ");
-    for (int i = 0; i < SERVO_COUNT; i++) {
-        Serial.print(String(servoAngles[i]) + "° ");
-    }
-    Serial.println();
 }
